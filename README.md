@@ -4,7 +4,7 @@ Seeed Studio の Muse Gadget SDK をフォークし、**SenseCAP Watcher 専用�
 
 - UI の全文字列（271件）を日本語化。設定画面も含みます
 - 埋め込みフォントに無い漢字も、フラッシュに置いた完全なフォント（Noto Sans CJK JP 28px、約22,500字）を起動時に読み込んで表示します。豆腐になりません
-- 個人用カスタム（リングメニュー等）は含みません
+- 個人用カスタム（アバター画像、アバターアニメーション、リングメニュー等）は含みません
 
 対応機種は **SenseCAP Watcher（W1）** のみです。他のボードでは動作確認していません。
 英語の説明は [README.en.md](README.en.md)、上流リポジトリは [Seeed-Projects/seeedstudio-muse-gadget-sdk](https://github.com/Seeed-Projects/seeedstudio-muse-gadget-sdk) を参照してください。
