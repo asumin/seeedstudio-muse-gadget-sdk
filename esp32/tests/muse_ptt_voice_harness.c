@@ -804,6 +804,33 @@ int main(int argc,char **argv) {
         free(s_pre); return 0;
     }
 #endif
+    if(scenario==220) {
+#if HOLD_NOTES
+        /* A note shorter than Muse takes is dropped with a hint, streamed or
+         * not, so it never holds up the notes behind it; one just long enough
+         * is kept when it can't go. */
+        const size_t min=(size_t)MUSE_AUDIO_RATE*MUSE_CHAT_NOTE_MIN_MS/1000;
+        for(int live=0;live<2;live++) {
+            s_rec=calloc(MAX_FRAMES,sizeof(*s_rec));
+            s_rec_n=min-1; s_sent=0; s_live=s_tried=live; turn_cancels=0;
+            assert(!finish_note());
+            assert(!s_rec && !s_held_count && turn_ends==0 && turn_cancels==live);
+            assert(!strcmp(caption,"Hold to talk") && mode==MUSE_MODE_IDLE);
+        }
+        /* Cut short by the microphone: an error, never a tap. */
+        s_rec=calloc(MAX_FRAMES,sizeof(*s_rec));
+        s_rec_n=min-1; s_live=s_tried=false; s_capture_failed=true;
+        assert(!finish_note());
+        assert(!s_rec && !s_held_count && !strcmp(caption,"Microphone error, try again"));
+        s_capture_failed=false;
+        s_rec=calloc(MAX_FRAMES,sizeof(*s_rec));
+        s_rec_n=min; s_live=s_tried=false;
+        assert(!finish_note());
+        assert(!s_rec && s_held_count==1 && s_held[0].frames==min && !strcmp(caption,"Saved, sends when online"));
+        drop_oldest();
+#endif
+        free(s_pre); return 0;
+    }
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     /* The wake word's turns. A hands-free press passes no gate (the wake
      * detection qualified it), so the unit scenarios go straight to record(). */

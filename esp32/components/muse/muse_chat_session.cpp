@@ -169,6 +169,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
  * server transcribes it. Set to 0 to stream to /api/voice/dictation instead.
  */
 #define VOICE_NOTE 1
+#define NOTE_MIN_BYTES (MIC_RATE * 2 * MUSE_CHAT_NOTE_MIN_MS / 1000)
 #define NOTE_MAX_BYTES (MIC_RATE * 2 * 20) /* 20 s of 16 kHz PCM; Muse stops at 15 */
 #define NOTE_PART_BYTES (DICT_CHUNK_BYTES / 4 * 3)   /* staged PCM that base64s to one body chunk */
 
@@ -1682,8 +1683,7 @@ static bool record_note(void)
         return true;
     }
     mark(M_RELEASE);
-    double secs = (double)s_turn.pcm_bytes / (MIC_RATE * 2);
-    if (secs < 0.3) {
+    if (s_turn.pcm_bytes < NOTE_MIN_BYTES) {
         turn_fail("DIDN'T CATCH THAT");   /* resets the half-sent request */
         return true;
     }
@@ -1703,7 +1703,8 @@ static bool record_note(void)
 #if CONFIG_MUSE_RESEND_NOTES
     s_turn.note_up = true;   /* from here Muse may have it, ack or not */
 #endif
-    ESP_LOGI(TAG, "voice note: %.2fs, %u byte request", secs, (unsigned)s_turn.body_sent);
+    ESP_LOGI(TAG, "voice note: %.2fs, %u byte request", (double)s_turn.pcm_bytes / (MIC_RATE * 2),
+             (unsigned)s_turn.body_sent);
     mark(M_SENT);
     s_turn.chat_posted = true;
     s_turn.chat_us = s_turn.last_event_us = now_us();

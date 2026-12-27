@@ -76,6 +76,9 @@ void muse_hatch_set_resting(bool resting);
 
 /* ---- Push-to-talk turns (voice task only) ---- */
 
+/* The shortest voice note, in ms: a shorter one is never sent, however often it's tried. */
+#define MUSE_CHAT_NOTE_MIN_MS 300
+
 /* Token set and Wi-Fi up: a press can start a turn. */
 bool muse_hatch_ready(void);
 

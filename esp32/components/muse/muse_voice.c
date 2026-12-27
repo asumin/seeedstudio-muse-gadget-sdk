@@ -1848,14 +1848,39 @@ static bool held_due(void)
 }
 #endif
 
+#if HOLD_NOTES
+/* The kept note is shorter than Muse takes (muse_chat.h): a press can pass the
+ * hold threshold with less than that captured. */
+static bool rec_too_short(void)
+{
+    return s_rec && s_rec_n < (size_t)MUSE_AUDIO_RATE * MUSE_CHAT_NOTE_MIN_MS / 1000;
+}
+#endif
+
 /*
  * After the release: the rest of the note goes to Muse and the reply plays,
- * or if it can't go now it's saved to send later. Returns true if a press
- * interrupted the reply.
+ * or if it can't go now it's saved to send later. One too short to ever go
+ * is dropped: saved, it would fail every try and hold up the notes behind
+ * it. Returns true if a press interrupted the reply.
  */
 static bool finish_note(void)
 {
     bool delivered;
+#if HOLD_NOTES
+    if (rec_too_short() && !hands_free_off()) {
+        ESP_LOGI(TAG, "note of %.2fs is too short to send: dropped", (double)s_rec_n / MUSE_AUDIO_RATE);
+        if (s_live) {
+            muse_hatch_turn_cancel();
+        }
+        drop_rec();
+        if (s_capture_failed) {
+            go_idle("Microphone error, try again");   /* never a tap (#311) */
+        } else {
+            too_short("Hold to talk");
+        }
+        return false;
+    }
+#endif
 #if CONFIG_MUSE_PHOTO_NOTES
     if (s_live) {
         muse_photo_note_wait();   /* the press's photo goes up with the note's end */
