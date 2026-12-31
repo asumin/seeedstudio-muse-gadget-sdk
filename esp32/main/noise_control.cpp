@@ -2577,10 +2577,10 @@ static char *build_register_json(void) {
 #else
                 "Capture one still JPEG frame from the device camera. "
 #endif
-                "The frame is returned as base64 only when this command is explicitly invoked.",
+                "The frame is saved to your files: open payload.path to see it.",
                 nullptr, nullptr);
     cJSON_AddNumberToObject(
-        cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
+        cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 60000);
 #endif
 
 #if CONFIG_MUSE_STACKCHAN_COMMANDS

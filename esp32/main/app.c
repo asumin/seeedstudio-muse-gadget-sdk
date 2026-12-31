@@ -139,6 +139,9 @@
 #include "boards/mosaico_camera.h"
 #define camera_capture_base64 mosaico_camera_capture
 #endif
+#if defined(camera_capture_base64)
+#include "camera_upload.h"
+#endif
 #if CONFIG_MUSE_STACKCHAN_COMMANDS
 #include "boards/stackchan_commands.h"
 #endif
@@ -4334,6 +4337,31 @@ static bool camera_output_ok(void) {
 #endif
 }
 
+// The photo's answer to Muse, as the Beken SDK's camera.capture gives it: the photo goes into Muse's files and the
+// payload names it, since a link.result reaches Muse as text only. One that can't be saved goes inline, as base64.
+// NULL, or why there's no photo to give.
+static const char *camera_payload(cJSON *payload, noise_ctrl_session_generation_t session_generation,
+                                  const char *image) {
+    camera_upload_t photo;
+    bool saved = camera_upload(noise_ctrl_session_live_of(session_generation), image, &photo);
+    // Uploading takes a while: the proof may have gone meanwhile.
+    if (!saved && !camera_output_ok()) {
+        return "camera output needs this connection's token proof";
+    }
+    cJSON_AddStringToObject(payload, "format", saved ? "jpeg" : "jpeg-base64");
+    if (saved) cJSON_AddStringToObject(payload, "path", photo.path);
+    cJSON_AddNumberToObject(payload, "width", photo.width);
+    cJSON_AddNumberToObject(payload, "height", photo.height);
+    cJSON_AddNumberToObject(payload, "bytes", (double)photo.bytes);
+    if (!saved) {
+        char note[96];
+        snprintf(note, sizeof(note), "not saved to your files (%s); sent inline", photo.error);
+        cJSON_AddStringToObject(payload, "data_base64", image);
+        cJSON_AddStringToObject(payload, "note", note);
+    }
+    return NULL;
+}
+
 static void watcher_camera_capture_task(void *arg) {
     watcher_camera_task_args_t *args = arg;
     char *image = NULL;
@@ -4347,12 +4375,16 @@ static void watcher_camera_capture_task(void *arg) {
         image = NULL;
         error = "camera output needs this connection's token proof";
     }
+    cJSON *payload = ok ? cJSON_CreateObject() : NULL;
+    if (ok) {
+        error = camera_payload(payload, args->session_generation, image);
+        ok = !error;
+    }
     cJSON_AddBoolToObject(result, "ok", ok);
     if (ok) {
-        cJSON *payload = cJSON_AddObjectToObject(result, "payload");
-        cJSON_AddStringToObject(payload, "format", "jpeg-base64");
-        cJSON_AddStringToObject(payload, "data_base64", image);
+        cJSON_AddItemToObject(result, "payload", payload);
     } else {
+        cJSON_Delete(payload);
         cJSON *failure = cJSON_AddObjectToObject(result, "error");
         cJSON_AddStringToObject(failure, "code", "camera_capture_failed");
         cJSON_AddStringToObject(failure, "message", error ? error : "camera capture failed");
