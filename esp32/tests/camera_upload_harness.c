@@ -25,6 +25,7 @@
 #include "noise_control.h"
 
 #define SESSION 77
+#define LARGEST_PIECE 4059   /* what a BLE session's smallest message (4096 bytes) has room for */
 
 static int64_t s_now;
 static time_t s_clock;
@@ -69,7 +70,7 @@ int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget_api, const c
 
 bool noise_ctrl_req_send(int64_t id, const void *data, size_t len, bool end, int wait_ms)
 {
-    assert(id == 9 && len && len <= 4096 && !s_ended && wait_ms > 0);
+    assert(id == 9 && len && len <= LARGEST_PIECE && !s_ended && wait_ms > 0);
     if (s_refuse_send) {
         s_now += wait_ms * 1000LL;
         return false;

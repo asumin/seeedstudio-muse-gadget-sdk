@@ -36,7 +36,7 @@ static const char *const TAG = "camera_upload";
 
 #define UPLOAD_DIR "workspace/devices/camera/"
 #define BOUNDARY "muse-gadget-camera-photo"
-#define PIECE_BYTES 4096     /* a body piece; the session takes 8 KB at most, 4 KB on some boards */
+#define PIECE_BYTES 4032     /* of a body: with its framing, under the smallest session's message (4 KB, BLE) */
 #define SEND_WAIT_MS 5000    /* for room in the session's queue */
 #define POLL_MS 20
 #define REPLY_CAP 384
