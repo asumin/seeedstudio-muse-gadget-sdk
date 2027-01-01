@@ -16,13 +16,16 @@
 
 #include "camera_upload.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 
 #include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -34,7 +37,7 @@
 static const char *const TAG = "camera_upload";
 
 #define UPLOAD_DIR "workspace/devices/camera/"
-#define BOUNDARY "muse-gadget-camera-photo"
+#define BOUNDARY_CAP 32
 #define PIECE_BYTES 4032     /* of a body: with its framing, under the smallest session's message (4 KB, BLE) */
 #define SEND_WAIT_MS 5000    /* for room in the session's queue */
 #define POLL_MS 20
@@ -98,18 +101,22 @@ static void jpeg_size(const uint8_t *j, size_t n, int *w, int *h)
     }
 }
 
-/* workspace/devices/camera/<gadget>-<UTC>Z.jpg, or -boot<ms> before the clock is set. */
+/* workspace/devices/camera/<gadget>-<UTC to the ms>Z-<count>-<random>.jpg, or -boot<ms>- before the clock is set. The
+ * count tells apart photos of one boot, the random part those of different ones. */
 static void photo_path(char *out, size_t cap)
 {
+    static unsigned count;
     char when[32];
-    time_t now = time(NULL);
+    struct timeval now = {0};
     struct tm utc;
-    if (now >= CLOCK_SET && gmtime_r(&now, &utc)) {
-        strftime(when, sizeof(when), "%Y%m%d-%H%M%SZ", &utc);
+    gettimeofday(&now, NULL);
+    if (now.tv_sec >= CLOCK_SET && gmtime_r(&now.tv_sec, &utc)) {
+        size_t n = strftime(when, sizeof(when), "%Y%m%d-%H%M%S", &utc);
+        snprintf(when + n, sizeof(when) - n, "-%03dZ", (int)(now.tv_usec / 1000));
     } else {
         snprintf(when, sizeof(when), "boot%lld", (long long)(esp_timer_get_time() / 1000));
     }
-    snprintf(out, cap, UPLOAD_DIR "%s-%s.jpg", identity_ble_name(), when);
+    snprintf(out, cap, UPLOAD_DIR "%s-%s-%u-%08" PRIx32 ".jpg", identity_ble_name(), when, ++count, esp_random());
     for (char *p = out + strlen(UPLOAD_DIR); *p; p++) {
         bool plain = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9');
         if (!plain && *p != '-' && *p != '.') {
@@ -135,19 +142,22 @@ static bool send_all(int64_t id, const uint8_t *data, size_t len, bool end, int6
 /* Sends the photo and waits for the answer: NULL once it's saved, or why not. */
 static const char *post(uint32_t session, const uint8_t *jpeg, size_t len, camera_upload_t *out)
 {
-    char head[512];
+    char boundary[BOUNDARY_CAP], type[BOUNDARY_CAP + 32], head[640], tail[BOUNDARY_CAP + 8];
+    do {   /* one that isn't in the photo, which would end there */
+        snprintf(boundary, sizeof(boundary), "muse-photo-%08" PRIx32 "%08" PRIx32, esp_random(), esp_random());
+    } while (memmem(jpeg, len, boundary, strlen(boundary)));
+    snprintf(type, sizeof(type), "multipart/form-data; boundary=%s", boundary);
+    int tail_len = snprintf(tail, sizeof(tail), "\r\n--%s--\r\n", boundary);
     int head_len = snprintf(head, sizeof(head),
-                            "--" BOUNDARY "\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n%s\r\n"
-                            "--" BOUNDARY "\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n"
-                            "--" BOUNDARY "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+                            "--%s\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n%s\r\n"
+                            "--%s\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\nfalse\r\n"
+                            "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
                             "Content-Type: image/jpeg\r\n\r\n",
-                            out->path, out->path + strlen(UPLOAD_DIR));
+                            boundary, out->path, boundary, boundary, out->path + strlen(UPLOAD_DIR));
     if (head_len <= 0 || head_len >= (int)sizeof(head)) {
         return "the photo's name is too long";
     }
-    static const char tail[] = "\r\n--" BOUNDARY "--\r\n";
-    static const char *const headers[] = {"Content-Type", "multipart/form-data; boundary=" BOUNDARY,
-                                          "Accept", "application/json", NULL};
+    const char *const headers[] = {"Content-Type", type, "Accept", "application/json", NULL};
     int64_t deadline_us = esp_timer_get_time() + CAMERA_UPLOAD_MS * 1000LL;
 
     portENTER_CRITICAL(&s_mux);
@@ -164,7 +174,7 @@ static const char *post(uint32_t session, const uint8_t *jpeg, size_t len, camer
     }
     bool sent = send_all(id, (const uint8_t *)head, (size_t)head_len, false, deadline_us)
                 && send_all(id, jpeg, len, false, deadline_us)
-                && send_all(id, (const uint8_t *)tail, sizeof(tail) - 1, true, deadline_us);
+                && send_all(id, (const uint8_t *)tail, (size_t)tail_len, true, deadline_us);
     while (sent && !reply_done() && esp_timer_get_time() < deadline_us) {
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
     }

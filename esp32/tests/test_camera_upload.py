@@ -40,6 +40,7 @@ FAKES = {
 #define ESP_LOGI(tag, ...) ((void)(tag), (void)snprintf(NULL, 0, __VA_ARGS__))
 #define ESP_LOGW ESP_LOGI
 """,
+    "esp_random.h": "#include <stdint.h>\nuint32_t esp_random(void);\n",
     "esp_timer.h": "#include <stdint.h>\nint64_t esp_timer_get_time(void);\n",
     "freertos/FreeRTOS.h": """typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
@@ -91,9 +92,10 @@ class CameraUploadTest(unittest.TestCase):
             link_fakes = ROOT / "tests/link_fakes"
             exe = Path(name) / "run"
             cc = shlex.split(os.environ.get("CC", "cc"))
-            # time() is the harness's, so the photo's name is known.
-            (fakes / "fake_clock.h").write_text("#include <time.h>\ntime_t fake_time(time_t *t);\n#define time fake_time\n")
-            r = subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-g",
+            # The clock is the harness's, so the photo's name is known.
+            (fakes / "fake_clock.h").write_text("#include <sys/time.h>\nint fake_gettimeofday(struct timeval *tv, "
+                                                "void *tz);\n#define gettimeofday fake_gettimeofday\n")
+            r = subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-g", "-D_GNU_SOURCE",
                                 "-include", str(fakes / "fake_clock.h"),
                                 "-I", str(fakes), "-I", str(link_fakes), "-I", str(ROOT / "main"),
                                 str(ROOT / "main/camera_upload.c"), str(ROOT / "tests/camera_upload_harness.c"),

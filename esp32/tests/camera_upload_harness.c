@@ -28,7 +28,9 @@
 #define LARGEST_PIECE 4059   /* what a BLE session's smallest message (4096 bytes) has room for */
 
 static int64_t s_now;
-static time_t s_clock;
+static struct timeval s_clock;
+static uint32_t s_random;   /* the last one drawn: they count up */
+static char s_type[80];
 static char s_body[20000];
 static size_t s_body_len;
 static bool s_ended, s_refuse_open, s_refuse_send, s_cancelled;
@@ -39,7 +41,8 @@ static void *s_ctx;
 
 int64_t esp_timer_get_time(void) { return s_now; }
 const char *identity_ble_name(void) { return "Muse Gadget/A1\r\n"; }
-time_t fake_time(time_t *t) { (void)t; return s_clock; }
+int fake_gettimeofday(struct timeval *tv, void *tz) { (void)tz; *tv = s_clock; return 0; }
+uint32_t esp_random(void) { return ++s_random; }
 
 void vTaskDelay(int ms)
 {
@@ -62,6 +65,7 @@ int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget_api, const c
 {
     assert(session == SESSION && !gadget_api && !end_body && !hdr_cb);
     assert(!strcmp(verb, "POST") && !strcmp(path, "/fs/upload") && !strcmp(headers[0], "Content-Type"));
+    snprintf(s_type, sizeof(s_type), "%s", headers[1]);   /* the headers are only good during the call */
     s_opens++;
     s_cb = cb;
     s_ctx = ctx;
@@ -91,7 +95,7 @@ static void fresh(int status, const char *answer)
     s_opens = 0;
     s_answer_status = status;
     s_answer = answer;
-    s_clock = 1798709212;   /* 2026-12-31 09:26:52 UTC */
+    s_clock = (struct timeval){1798709212, 45678};   /* 2026-12-31 09:26:52.045 UTC */
 }
 
 static char *encoded(const uint8_t *d, size_t n)
@@ -130,21 +134,36 @@ int main(void)
     /* Saved: the body carries the path and the exact JPEG; the name can't break out of its field or folder. */
     fresh(200, "{\"ok\":true}");
     assert(camera_upload(SESSION, b64, &r) && !r.error && !s_cancelled);
-    assert(!strcmp(r.path, "workspace/devices/camera/Muse-Gadget-A1---20261231-092652Z.jpg"));
+#define NAME "workspace/devices/camera/Muse-Gadget-A1---20261231-092652-045Z-"
+    assert(!strcmp(r.path, NAME "1-00000001.jpg"));
+    assert(!strcmp(s_type, "multipart/form-data; boundary=muse-photo-0000000200000003"));
     assert(r.width == 640 && r.height == 480 && r.bytes == sizeof(jpeg));
     s_body[s_body_len] = '\0';
-    assert(strstr(s_body, "name=\"path\"\r\n\r\nworkspace/devices/camera/Muse-Gadget-A1---20261231-092652Z.jpg\r\n--"));
-    assert(strstr(s_body, "name=\"overwrite\"\r\n\r\ntrue\r\n--"));
+    assert(strstr(s_body, "name=\"path\"\r\n\r\n" NAME "1-00000001.jpg\r\n--"));
+    assert(strstr(s_body, "name=\"overwrite\"\r\n\r\nfalse\r\n--"));
     char *file = strstr(s_body, "Content-Type: image/jpeg\r\n\r\n") + 28;
     assert(!memcmp(file, jpeg, sizeof(jpeg)));
-    assert(!strcmp(file + sizeof(jpeg), "\r\n--muse-gadget-camera-photo--\r\n") && s_ended);
+    assert(!strcmp(file + sizeof(jpeg), "\r\n--muse-photo-0000000200000003--\r\n") && s_ended);
+
+    /* Another in the same millisecond has a name of its own, and a boundary the photo has in it is drawn again: here
+     * the first two, one of them the photo's last bytes. */
+    static const char taken[] = "--muse-photo-0000000500000006 muse-photo-muse-photo-0000000700000008";
+    uint8_t *with = malloc(sizeof(jpeg));
+    memcpy(with, jpeg, sizeof(jpeg));
+    memcpy(with + sizeof(jpeg) - strlen(taken), taken, strlen(taken));
+    char *with64 = encoded(with, sizeof(jpeg));
+    fresh(200, "{}");
+    assert(camera_upload(SESSION, with64, &r) && !strcmp(r.path, NAME "2-00000004.jpg"));
+    assert(!strcmp(s_type, "multipart/form-data; boundary=muse-photo-000000090000000a"));
+    free(with64);
+    free(with);
 
     /* Muse's answer names the file: that's the path reported. No clock yet: the time since boot. */
     fresh(201, "{\"path\":\"workspace/elsewhere.jpg\"}");
     assert(camera_upload(SESSION, b64, &r) && !strcmp(r.path, "workspace/elsewhere.jpg"));
     fresh(200, "not json");
-    s_clock = 5;
-    assert(camera_upload(SESSION, b64, &r) && strstr(r.path, "-boot") && strstr(r.path, ".jpg"));
+    s_clock.tv_sec = 5;
+    assert(camera_upload(SESSION, b64, &r) && strstr(r.path, "-boot") && strstr(r.path, "-4-0000000e.jpg"));
 
     /* Every failure says why, within the time it has. */
     fresh(403, "{\"error\":\"no\"}");
