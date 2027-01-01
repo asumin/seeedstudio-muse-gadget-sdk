@@ -42,7 +42,8 @@ typedef struct {
 } camera_upload_t;
 
 /* Saves a base64 JPEG on session (noise_ctrl_session_live_of() the command's generation), so it only ever goes to the
- * Muse that asked. Blocks up to CAMERA_UPLOAD_MS; never call it on the session's task. */
+ * Muse that asked. Blocks up to CAMERA_UPLOAD_MS; never call it on the session's task. One at a time: camera.capture
+ * answers busy while one runs. */
 #define CAMERA_UPLOAD_MS 40000
 bool camera_upload(uint32_t session, const char *jpeg_base64, camera_upload_t *out);
 

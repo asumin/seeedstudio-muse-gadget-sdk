@@ -72,6 +72,16 @@ static inline int mbedtls_base64_decode(unsigned char *dst, size_t cap, size_t *
 
 
 class CameraUploadTest(unittest.TestCase):
+    def build(self, folder, program):
+        source, exe = Path(folder) / "program.c", Path(folder) / "run"
+        source.write_text(program)
+        link_fakes = ROOT / "tests/link_fakes"
+        r = subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                            *sanitizer_flags(), "-I", str(link_fakes), "-I", str(ROOT / "main"), str(source),
+                            str(link_fakes / "cJSON.c"), "-o", str(exe)], text=True, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return exe
+
     def test_upload(self):
         with tempfile.TemporaryDirectory(prefix="camera-upload-") as name:
             fakes = Path(name) / "fakes"
@@ -131,14 +141,7 @@ int main(int argc, char **argv) {
 """
         size = {"width": 640, "height": 480}
         with tempfile.TemporaryDirectory(prefix="camera-payload-") as name:
-            source, exe = Path(name) / "payload.c", Path(name) / "run"
-            source.write_text(program)
-            link_fakes = ROOT / "tests/link_fakes"
-            r = subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                                *sanitizer_flags(), "-I", str(link_fakes),
-                                "-I", str(ROOT / "main"), str(source), str(link_fakes / "cJSON.c"), "-o", str(exe)],
-                               text=True, capture_output=True)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            exe = self.build(name, program)
 
             def answer(saved, size_bytes, proof):
                 run = subprocess.run([str(exe), str(saved), str(size_bytes), str(proof)], text=True,
@@ -152,6 +155,127 @@ int main(int argc, char **argv) {
                              {"format": "jpeg-base64", **size, "bytes": 90000, "data_base64": "QUJD",
                               "note": "not saved to your files (no device session); sent inline"})
             self.assertIn("token proof", answer(0, 9000, 0))
+
+    def test_one_command_at_a_time_held_until_answered(self):
+        # main/app.c's handler and task: busy while one runs, and the hold ends on every way out, after the answer.
+        app = (ROOT / "main/app.c").read_text()
+        state = app[app.index("typedef struct {\n    noise_ctrl_session_generation_t session_generation;\n"
+                              "    char request_id[64];\n} watcher_camera_task_args_t;"):]
+        state = state[:state.index("\n}\n") + 3]   # its arguments, the flag and camera_command_end()
+        task = app[app.index("static void watcher_camera_capture_task(void *arg) {"):]
+        task = task[:task.index("\n}\n") + 3]
+        handler = app[app.index('    if (strcmp(command, "camera.capture") == 0) {'):]
+        handler = handler[:handler.index("\n    }\n") + 7]
+        program = """
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cJSON.h"
+#include "noise_control.h"
+#define pdPASS 1
+#define MALLOC_CAP_SPIRAM 0
+#define MALLOC_CAP_8BIT 0
+#define vTaskDeleteWithCaps(t) ((void)(t))
+static uint32_t s_hold;
+static bool s_proof = true, s_no_task, s_no_memory, s_photo = true;
+static char s_answer[200];
+static void (*s_run)(void *);
+static void *s_arg;
+static void *maybe_calloc(size_t n, size_t size) { return s_no_memory ? NULL : calloc(n, size); }
+void noise_ctrl_task_hold(noise_task_t kind, uint32_t ms) { assert(kind == NOISE_TASK_CAMERA); s_hold = ms; }
+static bool camera_output_ok(void) { return s_proof; }
+static bool camera_capture_base64(char **image, const char **error) {
+    *image = s_photo ? strdup("QUJD") : NULL;
+    *error = s_photo ? NULL : "no picture";
+    return s_photo;
+}
+static const char *camera_payload(cJSON *p, noise_ctrl_session_generation_t g, const char *image) {
+    (void)p; (void)g; (void)image;
+    return NULL;
+}
+static cJSON *cJSON_AddObjectToObject(cJSON *o, const char *name) {
+    cJSON *child = cJSON_CreateObject();
+    cJSON_AddItemToObject(o, name, child);
+    return child;
+}
+static void stack_monitor_record(void *t) { (void)t; }
+void noise_ctrl_send_command_result(noise_ctrl_session_generation_t g, const char *id, cJSON *result) {
+    assert(g == 7 && !strcmp(id, "r1") && s_hold == CAMERA_COMMAND_MS);   /* still held as the answer goes */
+    char *text = cJSON_PrintUnformatted(result);
+    snprintf(s_answer, sizeof(s_answer), "%s", text);
+    cJSON_free(text);
+    cJSON_Delete(result);
+}
+static int xTaskCreateWithCaps(void (*run)(void *), const char *name, int stack, void *arg, int prio, void *out,
+                               int caps) {
+    (void)name; (void)stack; (void)prio; (void)out; (void)caps;
+    if (s_no_task) return 0;
+    s_run = run;
+    s_arg = arg;
+    return pdPASS;
+}
+static cJSON *command_error(const char *code, const char *message) {
+    (void)message;
+    cJSON *e = cJSON_CreateObject();
+    cJSON_AddStringToObject(e, "code", code);
+    return e;
+}
+""" + state + task + """
+#define calloc maybe_calloc
+static cJSON *dispatch(const char *command, const char *request_id,
+                       noise_ctrl_session_generation_t session_generation) {
+""" + handler + """
+    return NULL;
+}
+#undef calloc
+static void expect(const char *want) {
+    cJSON *r = dispatch("camera.capture", "r1", 7);
+    char *text = cJSON_PrintUnformatted(r);
+    if (!strstr(text, want)) { fprintf(stderr, "%s, not %s\\n", text, want); exit(1); }
+    cJSON_free(text);
+    cJSON_Delete(r);
+}
+static void finish(const char *want) {
+    s_run(s_arg);
+    assert(strstr(s_answer, want) && !s_hold);
+}
+int main(void) {
+    s_proof = false;
+    expect("proof_required");
+    assert(!s_hold);
+    s_proof = true;
+    s_no_memory = true;
+    expect("out_of_memory");
+    assert(!s_hold);
+    s_no_memory = false;
+    s_no_task = true;
+    expect("out_of_memory");
+    assert(!s_hold);
+    s_no_task = false;
+    expect("_async");
+    assert(s_hold == CAMERA_COMMAND_MS);
+    expect("busy");
+    assert(s_hold == CAMERA_COMMAND_MS);   /* the refused one leaves the first one's hold */
+    finish("\\"ok\\":true");
+    s_photo = false;
+    expect("_async");
+    finish("no picture");
+    s_photo = true;
+    expect("_async");
+    s_proof = false;   /* the proof goes while the camera runs */
+    finish("token proof");
+    puts("ok");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="camera-command-") as name:
+            exe = self.build(name, program)
+            r = subprocess.run([str(exe)], text=True, capture_output=True, timeout=30)
+            self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)
 
 
 if __name__ == "__main__":

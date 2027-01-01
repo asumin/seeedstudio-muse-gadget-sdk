@@ -4323,6 +4323,14 @@ typedef struct {
     char request_id[64];
 } watcher_camera_task_args_t;
 
+static atomic_flag s_camera_running = ATOMIC_FLAG_INIT;   // one camera.capture at a time
+
+// The command is over, however it went. The hold goes first: once the flag is clear, a new command may set its own.
+static void camera_command_end(void) {
+    noise_ctrl_task_hold(NOISE_TASK_CAMERA, 0);
+    atomic_flag_clear(&s_camera_running);
+}
+
 // Camera output goes only to a central that
 // passed this connection's token proof. Over the BLE device session (its
 // hello already needs a matching proof) the frame goes only while the proof
@@ -4391,6 +4399,7 @@ static void watcher_camera_capture_task(void *arg) {
     }
     free(image);
     noise_ctrl_send_command_result(args->session_generation, args->request_id, result);
+    camera_command_end();
     free(args);
     stack_monitor_record(NULL);
     vTaskDeleteWithCaps(NULL);
@@ -5314,13 +5323,22 @@ static cJSON *on_ws_command(
         if (!camera_output_ok()) {
             return command_error("proof_required", "camera output needs this connection's token proof");
         }
+        if (atomic_flag_test_and_set(&s_camera_running)) {
+            return command_error("busy", "a photo is already being taken; try again in a moment");
+        }
+        // The upload is a bound request, which doesn't keep the device session from its idle close by itself.
+        noise_ctrl_task_hold(NOISE_TASK_CAMERA, CAMERA_COMMAND_MS);
         watcher_camera_task_args_t *args = calloc(1, sizeof(*args));
-        if (!args) return command_error("out_of_memory", "failed to allocate camera request");
+        if (!args) {
+            camera_command_end();
+            return command_error("out_of_memory", "failed to allocate camera request");
+        }
         args->session_generation = session_generation;
         strncpy(args->request_id, request_id, sizeof(args->request_id) - 1);
         if (xTaskCreateWithCaps(watcher_camera_capture_task, "camera_capture", 8192,
                                 args, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
             free(args);
+            camera_command_end();
             return command_error("out_of_memory", "failed to start camera capture");
         }
         cJSON *async = cJSON_CreateObject();

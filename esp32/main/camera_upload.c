@@ -16,7 +16,6 @@
 
 #include "camera_upload.h"
 
-#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -52,7 +51,6 @@ static struct {
     size_t len;
     char body[REPLY_CAP];
 } s_reply;
-static atomic_flag s_busy = ATOMIC_FLAG_INIT;
 
 static void on_reply(void *ctx, int status, const uint8_t *data, size_t len, bool end)
 {
@@ -203,10 +201,6 @@ static const char *post(uint32_t session, const uint8_t *jpeg, size_t len, camer
 bool camera_upload(uint32_t session, const char *jpeg_base64, camera_upload_t *out)
 {
     memset(out, 0, sizeof(*out));
-    if (atomic_flag_test_and_set(&s_busy)) {
-        out->error = "another photo is being saved";
-        return false;
-    }
     int64_t t0 = esp_timer_get_time();
     size_t in = strlen(jpeg_base64), cap = in / 4 * 3 + 3;
     uint8_t *jpeg = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -226,6 +220,5 @@ bool camera_upload(uint32_t session, const char *jpeg_base64, camera_upload_t *o
     } else {
         ESP_LOGI(TAG, "photo saved as %s: %u bytes in %d ms", out->path, (unsigned)out->bytes, ms);
     }
-    atomic_flag_clear(&s_busy);
     return !out->error;
 }
