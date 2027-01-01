@@ -29,7 +29,7 @@
 
 static int64_t s_now;
 static struct timeval s_clock;
-static uint32_t s_random;   /* the last one drawn: they count up */
+static uint32_t s_draws;     /* of random numbers, for this upload */
 static char s_type[80];
 static char s_body[20000];
 static size_t s_body_len;
@@ -42,7 +42,9 @@ static void *s_ctx;
 int64_t esp_timer_get_time(void) { return s_now; }
 const char *identity_ble_name(void) { return "Muse Gadget/A1\r\n"; }
 int fake_gettimeofday(struct timeval *tv, void *tz) { (void)tz; *tv = s_clock; return 0; }
-uint32_t esp_random(void) { return ++s_random; }
+/* The name's is a0, then each boundary's two are the same (a1 a1, a2 a2, ...): which of them is drawn first is up to the
+ * compiler. */
+uint32_t esp_random(void) { return 0xa0 + (s_draws++ + 1) / 2; }
 
 void vTaskDelay(int ms)
 {
@@ -93,6 +95,7 @@ static void fresh(int status, const char *answer)
     s_body_len = 0;
     s_ended = s_refuse_open = s_refuse_send = s_cancelled = false;
     s_opens = 0;
+    s_draws = 0;
     s_answer_status = status;
     s_answer = answer;
     s_clock = (struct timeval){1798709212, 45678};   /* 2026-12-31 09:26:52.045 UTC */
@@ -135,26 +138,26 @@ int main(void)
     fresh(200, "{\"ok\":true}");
     assert(camera_upload(SESSION, b64, &r) && !r.error && !s_cancelled);
 #define NAME "workspace/devices/camera/Muse-Gadget-A1---20261231-092652-045Z-"
-    assert(!strcmp(r.path, NAME "1-00000001.jpg"));
-    assert(!strcmp(s_type, "multipart/form-data; boundary=muse-photo-0000000200000003"));
+    assert(!strcmp(r.path, NAME "1-000000a0.jpg"));
+    assert(!strcmp(s_type, "multipart/form-data; boundary=muse-photo-000000a1000000a1"));
     assert(r.width == 640 && r.height == 480 && r.bytes == sizeof(jpeg));
     s_body[s_body_len] = '\0';
-    assert(strstr(s_body, "name=\"path\"\r\n\r\n" NAME "1-00000001.jpg\r\n--"));
+    assert(strstr(s_body, "name=\"path\"\r\n\r\n" NAME "1-000000a0.jpg\r\n--"));
     assert(strstr(s_body, "name=\"overwrite\"\r\n\r\nfalse\r\n--"));
     char *file = strstr(s_body, "Content-Type: image/jpeg\r\n\r\n") + 28;
     assert(!memcmp(file, jpeg, sizeof(jpeg)));
-    assert(!strcmp(file + sizeof(jpeg), "\r\n--muse-photo-0000000200000003--\r\n") && s_ended);
+    assert(!strcmp(file + sizeof(jpeg), "\r\n--muse-photo-000000a1000000a1--\r\n") && s_ended);
 
     /* Another in the same millisecond has a name of its own, and a boundary the photo has in it is drawn again: here
      * the first two, one of them the photo's last bytes. */
-    static const char taken[] = "--muse-photo-0000000500000006 muse-photo-muse-photo-0000000700000008";
+    static const char taken[] = "--muse-photo-000000a1000000a1 muse-photo-muse-photo-000000a2000000a2";
     uint8_t *with = malloc(sizeof(jpeg));
     memcpy(with, jpeg, sizeof(jpeg));
     memcpy(with + sizeof(jpeg) - strlen(taken), taken, strlen(taken));
     char *with64 = encoded(with, sizeof(jpeg));
     fresh(200, "{}");
-    assert(camera_upload(SESSION, with64, &r) && !strcmp(r.path, NAME "2-00000004.jpg"));
-    assert(!strcmp(s_type, "multipart/form-data; boundary=muse-photo-000000090000000a"));
+    assert(camera_upload(SESSION, with64, &r) && !strcmp(r.path, NAME "2-000000a0.jpg"));
+    assert(!strcmp(s_type, "multipart/form-data; boundary=muse-photo-000000a3000000a3"));
     free(with64);
     free(with);
 
@@ -163,7 +166,7 @@ int main(void)
     assert(camera_upload(SESSION, b64, &r) && !strcmp(r.path, "workspace/elsewhere.jpg"));
     fresh(200, "not json");
     s_clock.tv_sec = 5;
-    assert(camera_upload(SESSION, b64, &r) && strstr(r.path, "-boot") && strstr(r.path, "-4-0000000e.jpg"));
+    assert(camera_upload(SESSION, b64, &r) && strstr(r.path, "-boot") && strstr(r.path, "-4-000000a0.jpg"));
 
     /* Every failure says why, within the time it has. */
     fresh(403, "{\"error\":\"no\"}");
